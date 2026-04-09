@@ -1,129 +1,154 @@
 <?php
-// login.php
 session_start();
 require_once __DIR__ . '/inc/db.php';
 
-$erreur = '';
+$message = '';
 
+/* =========================
+   IP utilisateur
+   ========================= */
+function get_client_ip(): string
+{
+    if (!empty($_SERVER['HTTP_X_FORWARDED_FOR'])) {
+        $ips = explode(',', $_SERVER['HTTP_X_FORWARDED_FOR']);
+        return trim($ips[0]);
+    }
+    return $_SERVER['REMOTE_ADDR'] ?? 'unknown';
+}
+
+/* =========================
+   Écriture logs JSON
+   ========================= */
+function write_json_log(string $filePath, array $entry): void
+{
+    $dir = dirname($filePath);
+
+    if (!is_dir($dir)) {
+        mkdir($dir, 0755, true);
+    }
+
+    $json = json_encode($entry, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    file_put_contents($filePath, $json . PHP_EOL, FILE_APPEND | LOCK_EX);
+}
+
+function log_success(string $login): void
+{
+    write_json_log(__DIR__ . '/logs/login_success.jsonl', [
+        'login' => $login,
+        'date' => date('Y-m-d H:i:s'),
+        'ip' => get_client_ip(),
+        'status' => 'success'
+    ]);
+}
+
+function log_failed(string $login): void
+{
+    write_json_log(__DIR__ . '/logs/login_failed.jsonl', [
+        'login' => $login,
+        'date' => date('Y-m-d H:i:s'),
+        'ip' => get_client_ip(),
+        'status' => 'failed'
+    ]);
+}
+
+/* =========================
+   Traitement formulaire
+   ========================= */
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+
     $login = trim($_POST['login'] ?? '');
     $mot_de_passe = trim($_POST['mot_de_passe'] ?? '');
 
     if ($login === '' || $mot_de_passe === '') {
-        $erreur = 'Veuillez remplir tous les champs.';
+        $message = 'Veuillez remplir tous les champs.';
     } else {
+
         $sql = "SELECT id, login, mot_de_passe, role FROM utilisateur WHERE login = ? LIMIT 1";
         $stmt = mysqli_prepare($mysqli, $sql);
 
-        if ($stmt === false) {
-            $erreur = 'Erreur préparation requête : ' . mysqli_error($mysqli);
-        } else {
+        if ($stmt) {
             mysqli_stmt_bind_param($stmt, 's', $login);
             mysqli_stmt_execute($stmt);
-            mysqli_stmt_bind_result($stmt, $id_db, $login_db, $mdp_db, $role_db);
-
-            if (mysqli_stmt_fetch($stmt)) {
-                if ($mot_de_passe === $mdp_db) {
-                    
-                    $_SESSION['id']    = $id_db;
-                    $_SESSION['login'] = $login_db;
-                    $_SESSION['role']  = $role_db;
-
-                 
-                    switch ($role_db) {
-                        case 'adminweb':
-                            header('Location: admin/admin.php');
-                            exit;
-                        case 'sysadmin':
-                            header('Location: sysadmin/sysadmin.php');
-                            exit;
-                        case 'tech':
-                            header('Location: tech/tech.php');
-                            exit;
-                        default:
-                            $erreur = 'Rôle inconnu.';
-                    }
-                } else {
-                    $erreur = 'Identifiants incorrects.';
-                }
-            } else {
-                $erreur = 'Identifiants incorrects.';
-            }
-
+            $result = mysqli_stmt_get_result($stmt);
+            $user = mysqli_fetch_assoc($result);
             mysqli_stmt_close($stmt);
+
+            if ($user && $user['mot_de_passe'] === $mot_de_passe) {
+
+                $_SESSION['id_user'] = $user['id'];
+                $_SESSION['login'] = $user['login'];
+                $_SESSION['role'] = $user['role'];
+
+                log_success($login);
+
+                if ($user['role'] === 'adminweb') {
+                    header('Location: admin/admin.php');
+                } elseif ($user['role'] === 'tech') {
+                    header('Location: tech/tech.php');
+                } elseif ($user['role'] === 'sysadmin') {
+                    header('Location: sysadmin/sysadmin.php');
+                } else {
+                    header('Location: index.php');
+                }
+                exit;
+
+            } else {
+                log_failed($login);
+                $message = 'Identifiants incorrects.';
+            }
+        } else {
+            $message = 'Erreur SQL.';
         }
     }
 }
 ?>
-<!doctype html>
+
+<!DOCTYPE html>
 <html lang="fr">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Parc Info — Connexion</title>
-  <link rel="stylesheet" href="style/styles.css">
+    <meta charset="UTF-8">
+    <title>Connexion</title>
+    <link rel="stylesheet" href="style/styles.css">
 </head>
+
 <body>
-  <header class="nav">
+
+<!-- ✅ HEADER -->
+<header class="nav">
     <div class="brand">
-      <a href="index.php" class="brand-link">
-        <img src="images/logo_sae.webp" alt="Logo">
-        
-      </a>
-      <span class="badge">Connexion</span>
+	<a href="index.php" class="brand-link">
+        <img src="images/logo_sae.webp" alt="Logo SAE">
+	</a>
+        <span class="badge">Parc Info</span>
     </div>
+
     <ul>
-      <li><a href="index.php">Accueil</a></li>
+        <li><a href="index.php">Accueil</a></li>
     </ul>
-  </header>
+</header>
 
-  <main class="container">
-    <div class="card" style="max-width:520px;margin:0 auto">
-      <h1>Connexion</h1>
+<!-- ✅ CONTENU -->
+<main class="container">
+    <section class="card" style="max-width:420px; margin:60px auto;">
+        <h1>Connexion</h1>
 
-      <?php if ($erreur): ?>
-        <p class="note" style="color:#DC3545;"><?php echo htmlspecialchars($erreur); ?></p>
-      <?php else: ?>
-        <p class="note">
-          Utilisez les identifiants fournis dans le sujet
-          (ex. <code>adminweb/adminweb</code>,
-          <code>sysadmin/sysadmin</code>,
-          <code>tech1/tech1</code>).
-        </p>
-      <?php endif; ?>
+        <?php if ($message): ?>
+            <p style="color:red;"><?php echo htmlspecialchars($message); ?></p>
+        <?php endif; ?>
 
-      <form class="form" action="login.php" method="post">
-        <label>Identifiant
-          <input
-            class="input"
-            type="text"
-            name="login"
-            placeholder="ex. tech1"
-            required
-            autocomplete="off">
-        </label>
-        <label>Mot de passe
-          <input
-            class="input"
-            type="password"
-            name="mot_de_passe"
-            placeholder="••••••••"
-            required
-            autocomplete="off">
-        </label>
-        <div class="actions">
-          <button class="button" type="submit">Se connecter</button>
-          <a class="button secondary" href="index.php">Retour</a>
-        </div>
-        <p class="note">
-          Cette version utilise une authentification réelle côté serveur (mysqli).
-        </p>
-      </form>
-    </div>
-  </main>
+        <form method="post" class="form">
+            <label>Login
+                <input class="input" type="text" name="login" required>
+            </label>
 
-  <footer class="footer">
-    <p class="note">Vous serez redirigé vers l’espace correspondant à votre rôle après connexion.</p>
-  </footer>
+            <label>Mot de passe
+                <input class="input" type="password" name="mot_de_passe" required>
+            </label>
+
+            <button class="button" type="submit">Se connecter</button>
+        </form>
+    </section>
+</main>
+
 </body>
 </html>
